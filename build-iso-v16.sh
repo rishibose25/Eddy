@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ---------------------------------------------------------------------------
 # Eddy ISO Builder (v16)
-# Ubuntu 26.04 LTS + Ubuntu Mainline Kernel (default, skips -rc builds,
+# Latest supported Ubuntu LTS + Ubuntu Mainline Kernel (default, skips -rc builds,
 # keeps current + 1 fallback kernel after health checks pass, exact purge match)
 # + Btrfs (@ root, separate @home, @flatpak, @snapshots, writable @rollback)
 # + automatic promotion of @rollback -> @ on boot (with refreshed @rollback)
@@ -24,18 +24,66 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 DISTRO_NAME="Eddy"
 DISTRO_SLUG="eddy"
-DISTRO_VERSION="26.04.1"
-UBUNTU_SUITE="resolute"
+UBUNTU_LTS_METADATA_URL="https://changelogs.ubuntu.com/meta-release-lts"
+UBUNTU_RELEASES_URL="https://releases.ubuntu.com"
 UBUNTU_MIRROR="http://archive.ubuntu.com/ubuntu"
 MESA_PPA="${MESA_PPA:-ppa:kisak/kisak-mesa}" # Override with ppa:kisak/turtle for slower updates
 MAINLINE_KVER="${MAINLINE_KVER:-latest}"     # Override with e.g. v7.3.5 to pin a specific release
 EDDY_SNAPSHOT_KEEP="${EDDY_SNAPSHOT_KEEP:-1}"
 
-WORKDIR="${WORKDIR:-$(pwd)/work-${DISTRO_SLUG}}"
-ROOTFS="${WORKDIR}/rootfs"
-ISODIR="${WORKDIR}/iso"
-OUT_ISO="${OUT_ISO:-$(pwd)/${DISTRO_SLUG}-${DISTRO_VERSION}-amd64.iso}"
-THEME_ZIP="${THEME_ZIP:-$(pwd)/pond-theme.zip}"
+resolve_ubuntu_lts_base() {
+  local metadata releases series
+  metadata="$(curl -fsSL "${UBUNTU_LTS_METADATA_URL}")" || {
+    echo "Failed to fetch Ubuntu LTS release metadata." >&2
+    return 1
+  }
+
+  read -r DISTRO_VERSION UBUNTU_SUITE < <(
+    printf '%s\n' "${metadata}" |
+      awk -F': ' '
+        function emit() {
+          if (supported == "1" && version ~ /^[0-9][0-9][.]04([.][0-9]+)?$/)
+            print version, dist
+        }
+        /^$/ { emit(); version = ""; dist = ""; supported = ""; next }
+        $1 == "Version" { version = $2 }
+        $1 == "Dist" { dist = $2 }
+        $1 == "Supported" { supported = $2 }
+        END { emit() }
+      ' |
+      sort -k1,1V |
+      tail -n 1
+  )
+
+  if [[ -z "${DISTRO_VERSION:-}" || -z "${UBUNTU_SUITE:-}" ]]; then
+    echo "Could not determine the latest supported Ubuntu LTS release." >&2
+    return 1
+  fi
+
+  if [[ "${DISTRO_VERSION}" == *.*.* ]]; then
+    series="${DISTRO_VERSION%.*}"
+  else
+    series="${DISTRO_VERSION}"
+  fi
+
+  releases="$(curl -fsSL "${UBUNTU_RELEASES_URL}/${series}/")" || {
+    echo "Failed to fetch published Ubuntu ${series} release versions." >&2
+    return 1
+  }
+  DISTRO_VERSION="$(
+    printf '%s\n' "${releases}" |
+      grep -Eo "ubuntu-${series}([.][0-9]+)?-[[:alnum:]-]+\\.iso" |
+      sed -E 's/^ubuntu-//; s/-.*$//' |
+      sort -V |
+      tail -n 1
+  )"
+  if [[ -z "${DISTRO_VERSION}" ]]; then
+    echo "Could not determine the latest published Ubuntu ${series} point release." >&2
+    return 1
+  fi
+
+  echo "==> Using Ubuntu ${DISTRO_VERSION} LTS (${UBUNTU_SUITE})..."
+}
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Run as root: sudo bash $0" >&2
@@ -58,6 +106,14 @@ if [[ ! -d /usr/lib/grub/i386-pc ]]; then
   echo "Missing BIOS GRUB modules (/usr/lib/grub/i386-pc). Install grub-pc-bin." >&2
   exit 1
 fi
+
+resolve_ubuntu_lts_base
+
+WORKDIR="${WORKDIR:-$(pwd)/work-${DISTRO_SLUG}}"
+ROOTFS="${WORKDIR}/rootfs"
+ISODIR="${WORKDIR}/iso"
+OUT_ISO="${OUT_ISO:-$(pwd)/${DISTRO_SLUG}-${DISTRO_VERSION}-amd64.iso}"
+THEME_ZIP="${THEME_ZIP:-$(pwd)/pond-theme.zip}"
 
 cleanup_mounts() {
   set +e
