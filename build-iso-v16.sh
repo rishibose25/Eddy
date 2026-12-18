@@ -18,7 +18,7 @@ set -euo pipefail
 # + eddy_rootmount Python job mirrored in /etc & /usr/lib/calamares/modules/,
 #   explicit shellprocess@btrfs_umount (sync && (umount -R /mnt || umount -lf -R /mnt)),
 #   mount.conf, unpackfs.conf, users.conf (password-required sudo), offline welcome/locale/keyboard
-# + upfront host preflight checks (mformat + /usr/lib/grub/x86_64-efi)
+# + upfront host preflight checks (mformat + GRUB UEFI/BIOS module directories)
 # + GRUB live ISO entry + safe-graphics (nomodeset) fallback entry
 # + Wayland portals + gnome-keyring + COSMIC + kisak-mesa + git + wget
 # ---------------------------------------------------------------------------
@@ -51,6 +51,11 @@ done
 
 if [[ ! -d /usr/lib/grub/x86_64-efi ]]; then
   echo "Missing UEFI GRUB modules (/usr/lib/grub/x86_64-efi). Install grub-efi-amd64-bin." >&2
+  exit 1
+fi
+
+if [[ ! -d /usr/lib/grub/i386-pc ]]; then
+  echo "Missing BIOS GRUB modules (/usr/lib/grub/i386-pc). Install grub-pc-bin." >&2
   exit 1
 fi
 
@@ -272,7 +277,15 @@ CHOICE="$(zenity --list \
   --width=560 --height=320)" || exit 0
 
 DEV_PATH="${CHOICE%% *}"
-BY_ID="$(find /dev/disk/by-id -maxdepth 1 -lname "*/$(basename "${DEV_PATH}")" ! -name '*-part*' 2>/dev/null | head -n1 || true)"
+BY_ID=""
+for candidate in /dev/disk/by-id/*; do
+  [[ -e "${candidate}" ]] || continue
+  [[ "${candidate}" == *"-part"* ]] && continue
+  if [[ "$(readlink -f "${candidate}")" == "$(readlink -f "${DEV_PATH}")" ]]; then
+    BY_ID="${candidate}"
+    break
+  fi
+done
 TARGET_DISK="${BY_ID:-${DEV_PATH}}"
 
 zenity --question \
@@ -1017,8 +1030,13 @@ if [[ -f "${THEME_ZIP}" ]]; then
     ! -regex '.*-[234]\.ttf$' \
     -exec cp -f {} "${ROOTFS}/usr/local/share/fonts/eddy/" \;
 
-  cp -f "${THEME_TMP}/data/cosmic/pond/wallpapers/babbling waters_boston public library.jpg" \
-    "${ROOTFS}/usr/share/backgrounds/eddy/canyon-river.jpg"
+  THEME_WALLPAPER="$(find "${THEME_TMP}/data/cosmic/pond/wallpapers" -type f \
+    -iname '*.jpg' -print -quit 2>/dev/null || true)"
+  if [[ -n "${THEME_WALLPAPER}" ]]; then
+    cp -f "${THEME_WALLPAPER}" "${ROOTFS}/usr/share/backgrounds/eddy/canyon-river.jpg"
+  else
+    echo "WARNING: No JPG wallpaper found in theme bundle; using the system default." >&2
+  fi
 else
   echo "WARNING: THEME_ZIP not found at ${THEME_ZIP}; skipping theme extraction." >&2
 fi
@@ -1358,12 +1376,12 @@ set default=0
 set timeout=5
 
 menuentry "${DISTRO_NAME} ${DISTRO_VERSION} Live (Mainline)" {
-    linux /live/vmlinuz boot=live components quiet splash zswap.enabled=1 zswap.compressor=zstd
+    linux /live/vmlinuz boot=live components quiet splash zswap.enabled=1 zswap.compressor=zstd zswap.max_pool_percent=20 zswap.shrinker_enabled=1
     initrd /live/initrd
 }
 
 menuentry "${DISTRO_NAME} ${DISTRO_VERSION} Live (Safe Graphics / nomodeset)" {
-    linux /live/vmlinuz boot=live components nomodeset zswap.enabled=1 zswap.compressor=zstd
+    linux /live/vmlinuz boot=live components nomodeset zswap.enabled=1 zswap.compressor=zstd zswap.max_pool_percent=20 zswap.shrinker_enabled=1
     initrd /live/initrd
 }
 EOF
